@@ -1,9 +1,27 @@
 """模块服务基类：共享查询、登记、动作和统计骨架，业务差异留在各模块文件。"""
 from __future__ import annotations
 
+from dataclasses import dataclass, field
 from typing import Any
 
 from app.store import store
+
+
+@dataclass
+class ActionOutcome:
+    """一次动作的结果：兼容旧的 (entry, message) 解包，又能携带交接/领取上下文。"""
+
+    entry: dict[str, Any] | None
+    message: str
+    ok: bool | None = None
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def __iter__(self):
+        yield self.entry
+        yield self.message
+
+    def __bool__(self) -> bool:
+        return self.ok if self.ok is not None else self.entry is not None
 
 
 class BaseModuleService:
@@ -64,29 +82,44 @@ class BaseModuleService:
         rows.append(entry)
         return entry, []
 
-    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
-        with store.edit(self.MODULE):
-            return self._run_action(entry_id, action)
+    def run_action(
+        self, entry_id: int, action: str, context: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+    ) -> ActionOutcome:
+        context = {**(params or {}), **(context or {})}
+        modules = (self.MODULE, *self.extra_modules(context, action))
+        with store.edit_many(*modules) as tx:
+            return self._run_action(entry_id, action, context, tx)
 
-    def _run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
+    def extra_modules(self, context: dict[str, Any], action: str) -> tuple[str, ...]:
+        """动作还要写入哪些模块；交叉模块的动作在子类里追加。"""
+        return ()
+
+    def _run_action(
+        self,
+        entry_id: int,
+        action: str,
+        context: dict[str, Any] | None = None,
+        tx: dict[str, list[dict[str, Any]]] | None = None,
+    ) -> ActionOutcome:
         entry = store.find(self.MODULE, entry_id)
         if entry is None:
-            return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
+            return ActionOutcome(None, f"{self.ENTITY} {entry_id} 不存在或已归档")
         target = self.ACTION_RULES.get(action)
         if target is None:
-            return None, f"动作「{action}」不属于{self.MODULE}可执行范围"
+            return ActionOutcome(None, f"动作「{action}」不属于{self.MODULE}可执行范围")
         hold = self.ACTION_HOLD
         if hold and action == hold['action']:
             field = hold['match_field']
             if not entry.get(field):
-                return None, f"缺少{field}，无法核验"
+                return ActionOutcome(None, f"缺少{field}，无法核验")
             if any(row.get(field) == entry[field] and row['status'] == hold['source_status']
                    for row in store.rows(hold['source'])):
-                return None, hold['message']
+                return ActionOutcome(None, hold['message'])
         entry["status"] = target
         entry["pending"] = target not in ("已确认", self.STATUS_ORDER[-1])
         entry["abnormal"] = action in self.NEGATIVE_ACTIONS
-        return entry, f"{self.ENTITY}已{action}"
+        return ActionOutcome(entry, f"{self.ENTITY}已{action}")
 
     def domain_snapshot(self) -> dict[str, Any]:
         """返回本模块的状态统计与业务对象，供其他模块读取。"""

@@ -31,6 +31,14 @@ export type PageResult = {
 export type ActionResult = {
   ok: boolean
   message: string
+  // 交接/领取协议新增的可选上下文；旧调用只有 ok 和 message。
+  entry?: EntryRow
+  receipt?: { receipt_no: string | null; batch: string | null; cabinet: string | null; custodian: string | null }
+  claim?: { status: string | null; actual_cabinet: string | null; custodian: string | null; linked_receipt: boolean }
+  custody?: { batch: string | null; actual_cabinet: string | null; status: string | null } | null
+  can_resume?: boolean
+  linked_receipt?: boolean
+  next_action?: string
 }
 
 export type OverviewResult = {

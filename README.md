@@ -75,3 +75,41 @@ npm run dev
 - 各模块的校验和状态流转位于对应的服务文件中。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 遗物入库交接与领取
+
+`artifact_register` 的「入库归档」已扩展为可携带交接批号与实际柜位，旧调用
+（只发 `action` 和记录 id）仍然可用并返回兼容回执；迁移不会给历史记录补柜位。
+交接台账存在内部表 `artifact_custody`（不在 18 个业务模块中），与业务记录同事务提交。
+
+动作请求允许的扩展字段（中英文别名均可，空串视为未提供）：
+
+| 概念 | 字段 |
+| --- | --- |
+| 交接批号 | `batch` / `batch_no` / `交接批号` |
+| 申报或实际柜位 | `cabinet` / `cabinet_slot` / `柜位` / `实际柜位` |
+| 接收/领取凭据 | `credential` / `receipt_no` / `凭据编号` |
+| 操作人 | `operator` / `claimant` / `领取人` / `修复师` |
+| 幂等请求号 | `request_id` |
+| 来源终端 | `source` / `terminal` |
+
+```text
+POST /api/artifact_register/{id}/actions   {"action": "入库归档", "batch": "HB-1", "cabinet": "K12"}
+POST /api/artifact_register/{id}/actions   {"action": "仓库接收", "batch": "HB-1", "cabinet": "K12", "credential": "RC-1"}
+POST /api/artifact_register/{id}/actions   {"action": "领取签出", "credential": "K12", "operator": "李修复"}
+POST /api/artifact_register/{id}/receipt   同上，可省略 action（也可用 /api/artifact_register/receipt 按批号提交）
+POST /api/artifact_register/{id}/claim     同上，可省略 action（也可用 /api/artifact_register/claim 按批号提交）
+GET  /api/artifact_register/custody?batch=HB-1   交接台账与柜位占用回查
+```
+
+状态与柜位规则：
+
+- `待接收` 阶段的柜位只是客户端申报的预留，不写实际柜位，也不算已占用；
+- 仓管「仓库接收」提交凭据后，实际柜位与保管人生效，此时才占用柜位；
+- 同一件遗物的旧回执与手持终端交接会合并到一条台账，重送同批不会多占柜位；
+- 领取（或修复开工）只认仓管签收的交接批/凭据/实际柜位，未签收时返回可续办依据；
+- 领取后柜位释放，实际保管人与柜位可在领取结果和修复档案中追认。
+
+`restoration_record` 的「开始修复」会核对上述凭据：交接未确认时不改状态并返回
+`can_resume` 与 `next_action`，确认后按同一批号/凭据重试即可开工。
+
